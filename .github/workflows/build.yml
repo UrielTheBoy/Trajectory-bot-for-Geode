@@ -13,8 +13,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build Geode Mod
-        uses: geode-sdk/build-geode@v2
+        uses: geode-sdk/build-geode-mod@main
         with:
+          target: Win64
           sdk: v4.0.0
 
       - name: Upload .geode Artifact
