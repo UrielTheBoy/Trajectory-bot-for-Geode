@@ -352,88 +352,27 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (!m_player1 || m_player1->m_isDead) return;
 
         if (!g_bot.botEnabled && !g_bot.showTrajectory && !g_bot.showBrainConsole) {
-            if (m_fields->trajectoryDraw) m_fields->trajectoryDraw->clear();
-            return;
-        }
+                if (m_fields->trajectoryDraw) {
+            m_fields->trajectoryDraw->clear();
+            if (g_bot.showTrajectory) {
+                ccColor4F relColor = relSim.crashed ? ccColor4F{1.f, 0.2f, 0.2f, 0.85f} : ccColor4F{0.2f, 0.9f, 1.f, 0.85f};
+                for (size_t i = 1; i < relSim.points.size(); ++i) {
+                    m_fields->trajectoryDraw->drawSegment(relSim.points[i - 1], relSim.points[i], 1.2f, relColor);
+                }
 
-        float playerX = m_player1->getPositionX();
-        float scanMaxX = playerX + 650.0f;
-
-        std::vector<CCRect> nearbyHazards;
-        std::vector<CCRect> nearbySolids;
-
-        if (m_objects) {
-            for (auto* obj : CCArrayExt<GameObject*>(m_objects)) {
-                if (!obj || obj->m_isDisabled) continue;
-                float ox = obj->getPositionX();
-                if (ox < playerX - 40.0f || ox > scanMaxX) continue;
-
-                auto type = obj->getType();
-                if (type == GameObjectType::Hazard) {
-                    CCRect r = obj->getObjectRect();
-                    float padX = r.size.width * 0.25f;
-                    float padY = r.size.height * 0.25f;
-                    nearbyHazards.push_back(CCRect(
-                        r.origin.x + padX, r.origin.y + padY,
-                        r.size.width - padX * 2.f, r.size.height - padY * 2.f
-                    ));
-                } else if (type == GameObjectType::Solid) {
-                    nearbySolids.push_back(obj->getObjectRect());
+                ccColor4F holdColor = holdSim.crashed ? ccColor4F{1.f, 0.55f, 0.1f, 0.85f} : ccColor4F{0.2f, 1.f, 0.3f, 0.85f};
+                for (size_t i = 1; i < holdSim.points.size(); ++i) {
+                    m_fields->trajectoryDraw->drawSegment(holdSim.points[i - 1], holdSim.points[i], 1.2f, holdColor);
                 }
             }
         }
+    }
 
-        g_bot.hazardsScanned = (int)nearbyHazards.size();
-
-        SimResult relSim = simulatePath(m_player1, nearbyHazards, nearbySolids, false, 140, 0);
-        SimResult holdSim = simulatePath(m_player1, nearbyHazards, nearbySolids, true, 140, 0);
-
-        g_bot.releaseSurviveTicks = relSim.surviveTicks;
-        g_bot.holdSurviveTicks = holdSim.surviveTicks;
-
-                if (g_bot.botEnabled) {
-            bool shouldHold = false;
-            bool isHoldMode = (m_player1->m_isDart || m_player1->m_isShip);
-
-            if (relSim.crashed && !holdSim.crashed) {
-                SimResult delayedJump = simulatePath(m_player1, nearbyHazards, nearbySolids, true, 140, 5);
-                if (!delayedJump.crashed && relSim.surviveTicks > 10) {
-                    shouldHold = false;
-                    g_bot.currentAction = "WAIT (EDGE)";
-                    g_bot.reason = fmt::format("Drop/hazard in {}t; waiting for pillar edge", relSim.surviveTicks);
-                } else {
-                    shouldHold = true;
-                    g_bot.currentAction = "JUMP / CLICK";
-                    g_bot.reason = fmt::format("Jumping onto next platform! (Rel: {}t)", relSim.surviveTicks);
-                }
-            } else if (relSim.crashed && holdSim.crashed) {
-                shouldHold = (holdSim.surviveTicks > relSim.surviveTicks + 3);
-                g_bot.currentAction = shouldHold ? "JUMP / CLICK" : "IMPOSSIBLE";
-                g_bot.reason = "Both paths hit hazard; picking longest survival";
-            } else {
-                shouldHold = false;
-                g_bot.currentAction = "RUN / WAIT";
-                g_bot.reason = "Path clear";
-            }
-
-            // CRITICAL FIX: For Cube/Ball/UFO, release the button once airborne so GD doesn't buffer-jump off the next pillar!
-            if (!isHoldMode && !m_player1->m_isOnGround) {
-                shouldHold = false;
-            }
-
-            if (shouldHold && !g_bot.isHolding) {
-                m_player1->pushButton(PlayerButton::Jump);
-                g_bot.isHolding = true;
-            } else if (!shouldHold && g_bot.isHolding) {
-                m_player1->releaseButton(PlayerButton::Jump);
-                g_bot.isHolding = false;
-            }
-        } else {
-            g_bot.currentAction = "PASSIVE SCAN";
-            g_bot.reason = "Bot disabled (rendering trajectory only)";
-            if (g_bot.isHolding) {
-                m_player1->releaseButton(PlayerButton::Jump);
-                g_bot.isHolding = false;
-            }
+    void resetLevel() {
+        PlayLayer::resetLevel();
+        if (g_bot.isHolding && m_player1) {
+            m_player1->releaseButton(PlayerButton::Jump);
+            g_bot.isHolding = false;
         }
-
+    }
+};
