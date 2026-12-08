@@ -17,7 +17,6 @@ jobs:
         with:
           target: Win64
           sdk: latest
-          clang: false
 
       - name: Upload .geode Artifact
         uses: actions/upload-artifact@v4
