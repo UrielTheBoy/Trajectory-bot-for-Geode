@@ -391,11 +391,11 @@ class $modify(BotPlayLayer, PlayLayer) {
         g_bot.releaseSurviveTicks = relSim.surviveTicks;
         g_bot.holdSurviveTicks = holdSim.surviveTicks;
 
-        if (g_bot.botEnabled) {
+                if (g_bot.botEnabled) {
             bool shouldHold = false;
+            bool isHoldMode = (m_player1->m_isDart || m_player1->m_isShip);
 
             if (relSim.crashed && !holdSim.crashed) {
-                // Check if waiting 5 ticks and jumping later ALSO survives (so we jump at the edge of pillars!)
                 SimResult delayedJump = simulatePath(m_player1, nearbyHazards, nearbySolids, true, 140, 5);
                 if (!delayedJump.crashed && relSim.surviveTicks > 10) {
                     shouldHold = false;
@@ -416,6 +416,11 @@ class $modify(BotPlayLayer, PlayLayer) {
                 g_bot.reason = "Path clear";
             }
 
+            // CRITICAL FIX: For Cube/Ball/UFO, release the button once airborne so GD doesn't buffer-jump off the next pillar!
+            if (!isHoldMode && !m_player1->m_isOnGround) {
+                shouldHold = false;
+            }
+
             if (shouldHold && !g_bot.isHolding) {
                 m_player1->pushButton(PlayerButton::Jump);
                 g_bot.isHolding = true;
@@ -431,29 +436,4 @@ class $modify(BotPlayLayer, PlayLayer) {
                 g_bot.isHolding = false;
             }
         }
-
-        if (m_fields->trajectoryDraw) {
-            m_fields->trajectoryDraw->clear();
-            if (g_bot.showTrajectory) {
-                ccColor4F relColor = relSim.crashed ? ccColor4F{1.f, 0.2f, 0.2f, 0.85f} : ccColor4F{0.2f, 0.9f, 1.f, 0.85f};
-                for (size_t i = 1; i < relSim.points.size(); ++i) {
-                    m_fields->trajectoryDraw->drawSegment(relSim.points[i - 1], relSim.points[i], 1.2f, relColor);
-                }
-
-                ccColor4F holdColor = holdSim.crashed ? ccColor4F{1.f, 0.55f, 0.1f, 0.85f} : ccColor4F{0.2f, 1.f, 0.3f, 0.85f};
-                for (size_t i = 1; i < holdSim.points.size(); ++i) {
-                    m_fields->trajectoryDraw->drawSegment(holdSim.points[i - 1], holdSim.points[i], 1.2f, holdColor);
-                }
-            }
-        }
-    }
-
-    void resetLevel() {
-        PlayLayer::resetLevel();
-        if (g_bot.isHolding && m_player1) {
-            m_player1->releaseButton(PlayerButton::Jump);
-            g_bot.isHolding = false;
-        }
-    }
-};
 
