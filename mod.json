@@ -1,0 +1,13 @@
+{
+	"geode": "4.0.0",
+	"gd": {
+		"win": "2.2074",
+		"mac": "2.2074",
+		"android": "2.2074"
+	},
+	"id": "user.trajectory-bot",
+	"name": "Trajectory Bot",
+	"version": "v1.0.0",
+	"developer": "You",
+	"description": "240Hz trajectory-analyzing bot with live trajectory rendering and a debug brain console."
+}
