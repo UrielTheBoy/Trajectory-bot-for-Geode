@@ -79,7 +79,7 @@ protected:
             g_bot.currentAction, g_bot.botEnabled ? "ON" : "OFF");
         m_statusLabel->setString(statusStr.c_str());
 
-        if (g_bot.currentAction == "JUMP / HOLD") {
+        if (g_bot.currentAction == "JUMP / CLICK") {
             m_statusLabel->setColor({100, 255, 120});
         } else if (g_bot.currentAction == "IMPOSSIBLE") {
             m_statusLabel->setColor({255, 80, 80});
@@ -272,7 +272,6 @@ static SimResult simulatePath(
             }
             yVel -= gravity * gravDir * dt;
         } else {
-            // Cube / Robot / Ball: execute ONE jump, don't infinite-buffer on next pillar!
             if (activeInput && onGround && !consumedJump) {
                 yVel = jumpImpulse * gravDir;
                 onGround = false;
@@ -295,7 +294,6 @@ static SimResult simulatePath(
         for (const auto& solid : nearbySolids) {
             if (simRect.intersectsRect(solid)) {
                 float solidTop = solid.getMaxY();
-                // Allow landing cleanly on top of pillars (up to 10 units tolerance for 240Hz step)
                 if (gravDir > 0 && yVel <= 0 && (pos.y - halfH) >= solidTop - 10.0f) {
                     pos.y = solidTop + halfH;
                     yVel = 0.0;
@@ -352,7 +350,91 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (!m_player1 || m_player1->m_isDead) return;
 
         if (!g_bot.botEnabled && !g_bot.showTrajectory && !g_bot.showBrainConsole) {
-                if (m_fields->trajectoryDraw) {
+            if (m_fields->trajectoryDraw) m_fields->trajectoryDraw->clear();
+            return;
+        }
+
+        float playerX = m_player1->getPositionX();
+        float scanMaxX = playerX + 650.0f;
+
+        std::vector<CCRect> nearbyHazards;
+        std::vector<CCRect> nearbySolids;
+
+        if (m_objects) {
+            for (auto* obj : CCArrayExt<GameObject*>(m_objects)) {
+                if (!obj || obj->m_isDisabled) continue;
+                float ox = obj->getPositionX();
+                if (ox < playerX - 40.0f || ox > scanMaxX) continue;
+
+                auto type = obj->getType();
+                if (type == GameObjectType::Hazard) {
+                    CCRect r = obj->getObjectRect();
+                    float padX = r.size.width * 0.25f;
+                    float padY = r.size.height * 0.25f;
+                    nearbyHazards.push_back(CCRect(
+                        r.origin.x + padX, r.origin.y + padY,
+                        r.size.width - padX * 2.f, r.size.height - padY * 2.f
+                    ));
+                } else if (type == GameObjectType::Solid) {
+                    nearbySolids.push_back(obj->getObjectRect());
+                }
+            }
+        }
+
+        g_bot.hazardsScanned = (int)nearbyHazards.size();
+
+        SimResult relSim = simulatePath(m_player1, nearbyHazards, nearbySolids, false, 140, 0);
+        SimResult holdSim = simulatePath(m_player1, nearbyHazards, nearbySolids, true, 140, 0);
+
+        g_bot.releaseSurviveTicks = relSim.surviveTicks;
+        g_bot.holdSurviveTicks = holdSim.surviveTicks;
+
+        if (g_bot.botEnabled) {
+            bool shouldHold = false;
+            bool isHoldMode = (m_player1->m_isDart || m_player1->m_isShip);
+
+            if (relSim.crashed && !holdSim.crashed) {
+                SimResult delayedJump = simulatePath(m_player1, nearbyHazards, nearbySolids, true, 140, 5);
+                if (!delayedJump.crashed && relSim.surviveTicks > 10) {
+                    shouldHold = false;
+                    g_bot.currentAction = "WAIT (EDGE)";
+                    g_bot.reason = fmt::format("Drop/hazard in {}t; waiting for pillar edge", relSim.surviveTicks);
+                } else {
+                    shouldHold = true;
+                    g_bot.currentAction = "JUMP / CLICK";
+                    g_bot.reason = fmt::format("Jumping onto next platform! (Rel: {}t)", relSim.surviveTicks);
+                }
+            } else if (relSim.crashed && holdSim.crashed) {
+                shouldHold = (holdSim.surviveTicks > relSim.surviveTicks + 3);
+                g_bot.currentAction = shouldHold ? "JUMP / CLICK" : "IMPOSSIBLE";
+                g_bot.reason = "Both paths hit hazard; picking longest survival";
+            } else {
+                shouldHold = false;
+                g_bot.currentAction = "RUN / WAIT";
+                g_bot.reason = "Path clear";
+            }
+
+            if (!isHoldMode && !m_player1->m_isOnGround) {
+                shouldHold = false;
+            }
+
+            if (shouldHold && !g_bot.isHolding) {
+                m_player1->pushButton(PlayerButton::Jump);
+                g_bot.isHolding = true;
+            } else if (!shouldHold && g_bot.isHolding) {
+                m_player1->releaseButton(PlayerButton::Jump);
+                g_bot.isHolding = false;
+            }
+        } else {
+            g_bot.currentAction = "PASSIVE SCAN";
+            g_bot.reason = "Bot disabled (rendering trajectory only)";
+            if (g_bot.isHolding) {
+                m_player1->releaseButton(PlayerButton::Jump);
+                g_bot.isHolding = false;
+            }
+        }
+
+        if (m_fields->trajectoryDraw) {
             m_fields->trajectoryDraw->clear();
             if (g_bot.showTrajectory) {
                 ccColor4F relColor = relSim.crashed ? ccColor4F{1.f, 0.2f, 0.2f, 0.85f} : ccColor4F{0.2f, 0.9f, 1.f, 0.85f};
