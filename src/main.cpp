@@ -197,7 +197,7 @@ public:
 // 4. KEYBOARD SHORTCUT HOOK (CTRL+B / CMD+B)
 // ==========================================
 class $modify(BotKeyDispatcher, CCKeyboardDispatcher) {
-    bool dispatchKeyboardMSG(enumKeyCodes key, bool down, bool repeat) {
+    bool dispatchKeyboardMSG(enumKeyCodes key, bool down, bool repeat, double timestamp) {
         if (down && !repeat && key == KEY_B) {
             bool ctrlOrCmd = this->getControlKeyPressed() || this->getCommandKeyPressed();
             if (ctrlOrCmd) {
@@ -211,7 +211,7 @@ class $modify(BotKeyDispatcher, CCKeyboardDispatcher) {
                 }
             }
         }
-        return CCKeyboardDispatcher::dispatchKeyboardMSG(key, down, repeat);
+        return CCKeyboardDispatcher::dispatchKeyboardMSG(key, down, repeat, timestamp);
     }
 };
 
@@ -315,8 +315,8 @@ class $modify(BotPlayLayer, PlayLayer) {
         BrainConsoleNode* brainConsole = nullptr;
     };
 
-    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
-        if (!PlayLayer::init(level, useReplay, dontCreateObjects))
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
+        if (!PlayLayer::init(level, dontCreateObjects))
             return false;
 
         m_fields->trajectoryDraw = CCDrawNode::create();
@@ -389,17 +389,17 @@ class $modify(BotPlayLayer, PlayLayer) {
             }
 
             if (shouldHold && !g_bot.isHolding) {
-                this->pushButton(1, true);
+                m_player1->pushButton(PlayerButton::Jump);
                 g_bot.isHolding = true;
             } else if (!shouldHold && g_bot.isHolding) {
-                this->releaseButton(1, true);
+                m_player1->releaseButton(PlayerButton::Jump);
                 g_bot.isHolding = false;
             }
         } else {
             g_bot.currentAction = "PASSIVE SCAN";
             g_bot.reason = "Bot disabled (rendering trajectory only)";
             if (g_bot.isHolding) {
-                this->releaseButton(1, true);
+                m_player1->releaseButton(PlayerButton::Jump);
                 g_bot.isHolding = false;
             }
         }
@@ -422,8 +422,8 @@ class $modify(BotPlayLayer, PlayLayer) {
 
     void resetLevel() {
         PlayLayer::resetLevel();
-        if (g_bot.isHolding) {
-            this->releaseButton(1, true);
+        if (g_bot.isHolding && m_player1) {
+            m_player1->releaseButton(PlayerButton::Jump);
             g_bot.isHolding = false;
         }
     }
