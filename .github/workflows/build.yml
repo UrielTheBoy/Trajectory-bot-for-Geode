@@ -12,13 +12,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Geode SDK
-        uses: geode-sdk/setup-geode@v1
+      - name: Build Geode Mod
+        uses: geode-sdk/build-geode@v2
         with:
           sdk: v4.0.0
-
-      - name: Build Mod
-        run: geode build
 
       - name: Upload .geode Artifact
         uses: actions/upload-artifact@v4
