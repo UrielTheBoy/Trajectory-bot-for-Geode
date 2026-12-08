@@ -16,7 +16,8 @@ jobs:
         uses: geode-sdk/build-geode-mod@main
         with:
           target: Win64
-          sdk: v4.0.0
+          sdk: latest
+          clang: false
 
       - name: Upload .geode Artifact
         uses: actions/upload-artifact@v4
