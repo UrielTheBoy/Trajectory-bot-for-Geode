@@ -229,7 +229,8 @@ static SimResult simulatePath(
     const std::vector<CCRect>& nearbyHazards,
     const std::vector<CCRect>& nearbySolids,
     bool holdJump,
-    int maxTicks = 90
+    int maxTicks = 95,
+    int delayJumpTicks = 0
 ) {
     SimResult res;
     res.points.reserve(maxTicks);
@@ -240,28 +241,38 @@ static SimResult simulatePath(
     float halfW = baseRect.size.width * 0.5f;
     float halfH = baseRect.size.height * 0.5f;
 
-    float xVel = player->m_playerSpeed * 311.58f;
+    // Exact GD horizontal speed multipliers
+    float speedMult = 1.0f;
+    if (player->m_playerSpeed < 0.8f) speedMult = 0.807f;       // 0.5x
+    else if (player->m_playerSpeed < 1.05f) speedMult = 1.0f;   // 1x
+    else if (player->m_playerSpeed < 1.25f) speedMult = 1.243f; // 2x
+    else if (player->m_playerSpeed < 1.5f) speedMult = 1.502f;  // 3x
+    else speedMult = 1.849f;                                    // 4x
+
+    float xVel = 311.58f * speedMult;
     double yVel = player->m_yVelocity;
     bool onGround = player->m_isOnGround;
     float gravDir = player->m_isUpsideDown ? -1.0f : 1.0f;
-    const double gravity = 2794.0 * player->m_gravityMod;
-    const double jumpImpulse = 573.4;
+    const double gravity = 2794.1 * player->m_gravityMod;
+    const double jumpImpulse = 573.48;
 
     bool jumpedOnce = false;
 
     for (int t = 0; t < maxTicks; ++t) {
+        bool activeHold = holdJump && (t >= delayJumpTicks);
+
         if (player->m_isDart) {
-            yVel = (holdJump ? 1.0 : -1.0) * xVel * gravDir;
+            yVel = (activeHold ? 1.0 : -1.0) * xVel * gravDir;
         } else if (player->m_isShip || player->m_isBird) {
-            if (holdJump && !jumpedOnce && player->m_isBird) {
+            if (activeHold && !jumpedOnce && player->m_isBird) {
                 yVel = jumpImpulse * 0.8 * gravDir;
                 jumpedOnce = true;
             } else {
-                double accel = holdJump ? (gravity * 1.15) : (-gravity * 0.85);
+                double accel = activeHold ? (gravity * 1.15) : (-gravity * 0.85);
                 yVel += accel * gravDir * dt;
             }
         } else {
-            if (holdJump && onGround) {
+            if (activeHold && onGround) {
                 yVel = jumpImpulse * gravDir;
                 onGround = false;
             }
@@ -356,7 +367,14 @@ class $modify(BotPlayLayer, PlayLayer) {
 
                 auto type = obj->getType();
                 if (type == GameObjectType::Hazard) {
-                    nearbyHazards.push_back(obj->getObjectRect());
+                    CCRect r = obj->getObjectRect();
+                    // Shrink slightly to match GD's true inner spike hitbox
+                    float padX = r.size.width * 0.25f;
+                    float padY = r.size.height * 0.25f;
+                    nearbyHazards.push_back(CCRect(
+                        r.origin.x + padX, r.origin.y + padY,
+                        r.size.width - padX * 2.f, r.size.height - padY * 2.f
+                    ));
                 } else if (type == GameObjectType::Solid) {
                     nearbySolids.push_back(obj->getObjectRect());
                 }
@@ -365,8 +383,8 @@ class $modify(BotPlayLayer, PlayLayer) {
 
         g_bot.hazardsScanned = (int)nearbyHazards.size();
 
-        SimResult relSim = simulatePath(m_player1, nearbyHazards, nearbySolids, false, 85);
-        SimResult holdSim = simulatePath(m_player1, nearbyHazards, nearbySolids, true, 85);
+        SimResult relSim = simulatePath(m_player1, nearbyHazards, nearbySolids, false, 95, 0);
+        SimResult holdSim = simulatePath(m_player1, nearbyHazards, nearbySolids, true, 95, 0);
 
         g_bot.releaseSurviveTicks = relSim.surviveTicks;
         g_bot.holdSurviveTicks = holdSim.surviveTicks;
@@ -375,9 +393,18 @@ class $modify(BotPlayLayer, PlayLayer) {
             bool shouldHold = false;
 
             if (relSim.crashed && !holdSim.crashed) {
-                shouldHold = true;
-                g_bot.currentAction = "JUMP / HOLD";
-                g_bot.reason = fmt::format("Release fatal in {}t; Jump clears!", relSim.surviveTicks);
+                // Check if waiting 4 ticks and jumping later ALSO survives!
+                // If waiting still survives, keep waiting so we don't jump too early onto the spike!
+                SimResult delayedJump = simulatePath(m_player1, nearbyHazards, nearbySolids, true, 95, 4);
+                if (!delayedJump.crashed && relSim.surviveTicks > 14) {
+                    shouldHold = false;
+                    g_bot.currentAction = "WAIT (TIMING)";
+                    g_bot.reason = fmt::format("Spike in {}t; delaying jump for clean arc", relSim.surviveTicks);
+                } else {
+                    shouldHold = true;
+                    g_bot.currentAction = "JUMP / HOLD";
+                    g_bot.reason = fmt::format("Optimal jump window! (Rel crash: {}t)", relSim.surviveTicks);
+                }
             } else if (relSim.crashed && holdSim.crashed) {
                 shouldHold = (holdSim.surviveTicks > relSim.surviveTicks);
                 g_bot.currentAction = shouldHold ? "JUMP / HOLD" : "IMPOSSIBLE";
@@ -427,4 +454,6 @@ class $modify(BotPlayLayer, PlayLayer) {
             g_bot.isHolding = false;
         }
     }
+};
+
 };
