@@ -385,7 +385,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         }
 
         float playerX = m_player1->getPositionX();
-        float scanMaxX = playerX + 550.0f;
+        float scanMaxX = playerX + 420.0f;
 
         std::vector<CCRect> nearbyHazards;
         std::vector<CCRect> nearbySolids;
@@ -413,20 +413,10 @@ class $modify(BotPlayLayer, PlayLayer) {
 
         g_bot.hazardsScanned = (int)nearbyHazards.size();
 
-        SimResult relSim   = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::ReleaseCoast, 130, 0, 0);
-        SimResult clickSim = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::SingleClick, 130, 0, 6);
-        SimResult holdSim  = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::HoldContinuous, 130, 0, 130);
-
-        int bestDelayTick = -1;
-        SimResult bestDelayedSim;
-        for (int d = 3; d <= 15; d += 3) {
-            SimResult candidate = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::DelayedTiming, 130, d, 6);
-            if (!candidate.crashed) {
-                bestDelayTick = d;
-                bestDelayedSim = candidate;
-                break;
-            }
-        }
+        // Red = Do nothing (release) | Green = Single click | Orange = Hold too long
+        SimResult relSim   = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::ReleaseCoast, 110, 0, 0);
+        SimResult clickSim = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::SingleClick, 110, 0, 6);
+        SimResult holdSim  = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::HoldContinuous, 110, 0, 110);
 
         g_bot.releaseSurviveTicks = relSim.surviveTicks;
         g_bot.holdSurviveTicks = std::max(clickSim.surviveTicks, holdSim.surviveTicks);
@@ -437,54 +427,54 @@ class $modify(BotPlayLayer, PlayLayer) {
             bool shouldHold = false;
 
             if (isShipOrWave) {
-                if (!relSim.crashed && holdSim.crashed) {
-                    shouldHold = false;
-                    g_bot.currentAction = "RELEASE (SHIP)";
-                    g_bot.reason = "Holding hits ceiling/hazard! Releasing!";
-                } else if (relSim.crashed && !holdSim.crashed) {
+                // SHIP / WAVE: Red = drop death -> HOLD | Orange = hold death -> RELEASE
+                if (relSim.crashed && !holdSim.crashed) {
                     shouldHold = true;
                     g_bot.currentAction = "HOLD (SHIP)";
-                    g_bot.reason = "Trajectory says hold to steer ship safely!";
+                    g_bot.reason = "Red ahead! Holding to steer ship safely!";
+                } else if (holdSim.crashed && !relSim.crashed) {
+                    shouldHold = false;
+                    g_bot.currentAction = "RELEASE (SHIP)";
+                    g_bot.reason = "Orange warning! Releasing so ship wont crash!";
                 } else if (!relSim.crashed && !holdSim.crashed) {
                     shouldHold = (m_player1->getPositionY() < g_knownFloorY + 135.0f);
                     g_bot.currentAction = shouldHold ? "HOLD (CENTER)" : "RELEASE (CENTER)";
-                    g_bot.reason = "Guiding ship along middle trajectory";
+                    g_bot.reason = "No Red/Orange; keeping ship centered";
                 } else {
                     shouldHold = (holdSim.surviveTicks > relSim.surviveTicks);
                     g_bot.currentAction = shouldHold ? "HOLD (EVADE)" : "RELEASE (EVADE)";
-                    g_bot.reason = "Following longest surviving trajectory!";
+                    g_bot.reason = "Picking longest surviving line";
                 }
             } else {
-                if (!relSim.crashed) {
+                // CUBE / BALL / UFO:
+                // 1. Only react to Red when danger is actually within jump reach (<= 36 ticks away)
+                //    so we NEVER jump twice before a spike!
+                bool dangerInJumpRange = relSim.crashed && (relSim.surviveTicks <= 36);
+
+                if (!dangerInJumpRange) {
                     shouldHold = false;
-                    g_bot.currentAction = "RUN & WAIT";
-                    g_bot.reason = "Ground path clear!";
+                    g_bot.currentAction = relSim.crashed ? "WAIT (APPROACHING)" : "RUN & WAIT";
+                    g_bot.reason = relSim.crashed
+                        ? fmt::format("Red in {}t; waiting to enter jump range", relSim.surviveTicks)
+                        : "Cyan clear; running!";
                 } else {
-                    if (!clickSim.crashed && holdSim.crashed) {
-                        shouldHold = true;
+                    // Red is in range! Check Orange (holding too long) vs Green (single click):
+                    if (holdSim.crashed && !clickSim.crashed) {
+                        // Orange dies if we hold too long -> SINGLE CLICK ONLY!
+                        shouldHold = m_player1->m_isOnGround;
                         g_bot.currentAction = "SINGLE CLICK";
-                        g_bot.reason = "Spikes ahead! Clicking once!";
-                    } else if (bestDelayTick > 0 && relSim.surviveTicks > 14) {
-                        shouldHold = false;
-                        g_bot.currentAction = "WAIT -> TIMED";
-                        g_bot.reason = fmt::format("Waiting {}t for clean takeoff!", bestDelayTick);
-                    } else if (!holdSim.crashed && clickSim.crashed) {
+                        g_bot.reason = "Red ahead + Orange hold death -> Clicking once!";
+                    } else if (!holdSim.crashed) {
+                        // Red persists and Orange is safe -> KEEP HOLDING!
                         shouldHold = true;
-                        g_bot.currentAction = "HOLD PILLARS";
-                        g_bot.reason = "Pillars ahead! Holding!";
-                    } else if (!clickSim.crashed) {
-                        shouldHold = true;
-                        g_bot.currentAction = "JUMP / CLICK";
-                        g_bot.reason = "Following single-jump trajectory!";
+                        g_bot.currentAction = "KEEP HOLDING";
+                        g_bot.reason = "Red persists & Orange safe -> Holding!";
                     } else {
-                        shouldHold = (holdSim.surviveTicks > relSim.surviveTicks + 3);
-                        g_bot.currentAction = shouldHold ? "JUMP (EVADE)" : "IMPOSSIBLE";
+                        // Both click and hold crash eventually -> pick whichever survives longer
+                        shouldHold = (holdSim.surviveTicks > relSim.surviveTicks + 2) && m_player1->m_isOnGround;
+                        g_bot.currentAction = shouldHold ? "CLICK (EVADE)" : "IMPOSSIBLE";
                         g_bot.reason = "Picking longest surviving path";
                     }
-                }
-
-                if (!m_player1->m_isOnGround && g_bot.currentAction != "HOLD PILLARS") {
-                    shouldHold = false;
                 }
             }
 
@@ -504,23 +494,24 @@ class $modify(BotPlayLayer, PlayLayer) {
             }
         }
 
+        // Render Red (Release death), Cyan (Release safe), Green (Click safe), Orange (Hold death)
         if (m_fields->trajectoryDraw) {
             m_fields->trajectoryDraw->clear();
             if (g_bot.showTrajectory) {
-                ccColor4F relColor = relSim.crashed ? ccColor4F{1.f, 0.2f, 0.2f, 0.85f} : ccColor4F{0.2f, 0.9f, 1.f, 0.85f};
+                ccColor4F relColor = relSim.crashed ? ccColor4F{1.f, 0.15f, 0.15f, 0.9f} : ccColor4F{0.2f, 0.9f, 1.f, 0.85f};
                 for (size_t i = 1; i != relSim.points.size(); ++i) {
-                    m_fields->trajectoryDraw->drawSegment(relSim.points[i - 1], relSim.points[i], 1.2f, relColor);
+                    m_fields->trajectoryDraw->drawSegment(relSim.points[i - 1], relSim.points[i], 1.3f, relColor);
                 }
 
-                ccColor4F clickColor = clickSim.crashed ? ccColor4F{1.f, 0.55f, 0.1f, 0.85f} : ccColor4F{0.2f, 1.f, 0.3f, 0.85f};
+                ccColor4F clickColor = clickSim.crashed ? ccColor4F{1.f, 0.55f, 0.1f, 0.85f} : ccColor4F{0.2f, 1.f, 0.3f, 0.9f};
                 for (size_t i = 1; i != clickSim.points.size(); ++i) {
-                    m_fields->trajectoryDraw->drawSegment(clickSim.points[i - 1], clickSim.points[i], 1.2f, clickColor);
+                    m_fields->trajectoryDraw->drawSegment(clickSim.points[i - 1], clickSim.points[i], 1.3f, clickColor);
                 }
 
-                if (!bestDelayedSim.points.empty() && bestDelayTick > 0) {
-                    ccColor4F fpColor = ccColor4F{1.f, 0.95f, 0.2f, 0.9f};
-                    for (size_t i = 1; i != bestDelayedSim.points.size(); ++i) {
-                        m_fields->trajectoryDraw->drawSegment(bestDelayedSim.points[i - 1], bestDelayedSim.points[i], 1.3f, fpColor);
+                if (holdSim.crashed) {
+                    ccColor4F holdDeathColor = ccColor4F{1.f, 0.5f, 0.0f, 0.85f};
+                    for (size_t i = 1; i != holdSim.points.size(); ++i) {
+                        m_fields->trajectoryDraw->drawSegment(holdSim.points[i - 1], holdSim.points[i], 1.1f, holdDeathColor);
                     }
                 }
             }
@@ -535,3 +526,4 @@ class $modify(BotPlayLayer, PlayLayer) {
         }
     }
 };
+
