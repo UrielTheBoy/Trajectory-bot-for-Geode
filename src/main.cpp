@@ -364,8 +364,10 @@ static SimResult simulatePlan(
             }
         }
 
-        res.points.push_back(pos);
-        res.surviveTicks++;
+           void processCommands(float dt, bool isHalfTick, bool isLastTick) {
+        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+        if (isHalfTick) return;
+
     }
 
     return res;
