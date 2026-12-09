@@ -81,7 +81,7 @@ protected:
             g_bot.currentAction, g_bot.botEnabled ? "ON" : "OFF");
         m_statusLabel->setString(statusStr.c_str());
 
-        if (g_bot.currentAction == "SINGLE CLICK" || g_bot.currentAction == "HOLD PILLARS" || g_bot.currentAction == "HOLD (SHIP)") {
+        if (g_bot.currentAction == "SINGLE CLICK" || g_bot.currentAction == "HOLD (PERSIST)" || g_bot.currentAction == "HOLD (SHIP)") {
             m_statusLabel->setColor({100, 255, 120});
         } else if (g_bot.currentAction == "IMPOSSIBLE") {
             m_statusLabel->setColor({255, 80, 80});
@@ -217,14 +217,15 @@ class $modify(BotKeyDispatcher, CCKeyboardDispatcher) {
         return CCKeyboardDispatcher::dispatchKeyboardMSG(key, down, repeat, timestamp);
     }
 };
+
 // ==========================================
-// 5. MULTI-TRAJECTORY SIMULATOR (240 TPS EXACT)
+// 5. MULTI-TRAJECTORY SIMULATOR (ECLIPSE-MATCHED)
 // ==========================================
 enum class PlanType {
     ReleaseCoast,
     SingleClick,
-    HoldContinuous,
-    DelayedClick
+    DelayedClick,
+    HoldContinuous
 };
 
 struct SimResult {
@@ -238,7 +239,7 @@ static SimResult simulatePlan(
     const std::vector<CCRect>& nearbyHazards,
     const std::vector<CCRect>& nearbySolids,
     PlanType plan,
-    int maxTicks = 120,
+    int maxTicks = 130,
     int delayTicks = 0,
     int holdDurationTicks = 6
 ) {
@@ -267,8 +268,9 @@ static SimResult simulatePlan(
     bool onGround = player->m_isOnGround;
     float gravDir = player->m_isUpsideDown ? -1.0f : 1.0f;
 
-    const double gravity = 2793.5 * player->m_gravityMod;
-    const double jumpImpulse = 576.0;
+    // Matched to Eclipse's exact GD 2.2 trajectory constants
+    const double gravity = 2794.0 * player->m_gravityMod;
+    const double jumpImpulse = 588.0;
     const double terminalVel = 810.0;
 
     bool consumedSingleJump = false;
@@ -319,7 +321,8 @@ static SimResult simulatePlan(
 
         bool supportedThisTick = false;
 
-        if (gravDir > 0 && pos.y - halfH <= g_knownFloorY) {
+        // Ground floor is ALWAYS safe walkable ground
+        if (gravDir > 0 && pos.y - halfH <= g_knownFloorY + 0.5f) {
             pos.y = g_knownFloorY + halfH;
             yVel = 0.0;
             onGround = true;
@@ -336,6 +339,11 @@ static SimResult simulatePlan(
                 float solidTop = solid.getMaxY();
                 float solidBottom = solid.getMinY();
 
+                if (solidTop <= g_knownFloorY + 1.0f) {
+                    continue;
+                }
+
+                // Land cleanly on top of pillar
                 if (gravDir > 0 && yVel <= 0.0 && prevBottom >= solidTop - 6.0f) {
                     pos.y = solidTop + halfH;
                     yVel = 0.0;
@@ -370,6 +378,7 @@ static SimResult simulatePlan(
 
     return res;
 }
+
 // ==========================================
 // 6. PLAYLAYER HOOK & DECISION ENGINE (240Hz)
 // ==========================================
@@ -406,7 +415,7 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
         }
 
         float playerX = m_player1->getPositionX();
-        float scanMaxX = playerX + 450.0f;
+        float scanMaxX = playerX + 480.0f;
 
         std::vector<CCRect> nearbyHazards;
         std::vector<CCRect> nearbySolids;
@@ -434,13 +443,13 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
 
         g_bot.hazardsScanned = static_cast<int>(nearbyHazards.size());
 
-        SimResult relSim      = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::ReleaseCoast, 120, 0, 0);
-        SimResult clickNowSim = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::SingleClick, 120, 0, 4);
-        SimResult wait1Sim    = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::DelayedClick, 120, 1, 4);
-        SimResult holdSim     = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::HoldContinuous, 120, 0, 120);
+        SimResult relSim   = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::ReleaseCoast, 130, 0, 0);
+        SimResult clickSim = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::SingleClick, 130, 0, 4);
+        SimResult delaySim = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::DelayedClick, 130, 2, 4);
+        SimResult holdSim  = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::HoldContinuous, 130, 0, 130);
 
         g_bot.releaseSurviveTicks = relSim.surviveTicks;
-        g_bot.holdSurviveTicks = std::max(clickNowSim.surviveTicks, holdSim.surviveTicks);
+        g_bot.holdSurviveTicks = std::max(clickSim.surviveTicks, holdSim.surviveTicks);
 
         bool isShipOrWave = (m_player1->m_isShip || m_player1->m_isDart);
 
@@ -474,27 +483,31 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
                     g_bot.currentAction = "RUN & WAIT";
                     g_bot.reason = "Cyan clear; running!";
                 } else {
-                    bool clickNowSafe = !clickNowSim.crashed;
-                    bool wait1Safe    = !wait1Sim.crashed;
-                    bool holdSafe     = !holdSim.crashed;
+                    bool clickSafe = !clickSim.crashed;
+                    bool delaySafe = !delaySim.crashed;
+                    bool holdSafe  = !holdSim.crashed;
 
-                    if (clickNowSafe && !wait1Safe) {
+                    if (holdSafe && !clickSafe) {
+                        shouldHold = true;
+                        g_bot.currentAction = "HOLD (PERSIST)";
+                        g_bot.reason = "Red persists across pillars -> Holding!";
+                    } else if (clickSafe && !delaySafe) {
                         shouldHold = true;
                         m_fields->clickHoldCounter = 2;
                         g_bot.currentAction = "SINGLE CLICK";
-                        g_bot.reason = "Last safe tick -> Frame-perfect jump!";
-                    } else if (clickNowSafe && wait1Safe) {
+                        g_bot.reason = "Last safe tick -> Jumping onto pillar/over spike!";
+                    } else if (clickSafe && delaySafe) {
                         shouldHold = false;
                         g_bot.currentAction = "WAIT (TIMING)";
-                        g_bot.reason = fmt::format("Red in {}t; waiting for last safe tick", relSim.surviveTicks);
-                    } else if (holdSafe && !clickNowSafe) {
+                        g_bot.reason = fmt::format("Red in {}t; waiting for optimal jump tick", relSim.surviveTicks);
+                    } else if (holdSafe) {
                         shouldHold = true;
-                        g_bot.currentAction = "HOLD PILLARS";
-                        g_bot.reason = "Holding to climb consecutive pillars";
+                        g_bot.currentAction = "HOLD (PERSIST)";
+                        g_bot.reason = "Holding to clear obstacle!";
                     } else {
-                        shouldHold = (clickNowSim.surviveTicks > relSim.surviveTicks + 3) && m_player1->m_isOnGround;
+                        shouldHold = (clickSim.surviveTicks > relSim.surviveTicks + 3) && m_player1->m_isOnGround;
                         g_bot.currentAction = shouldHold ? "CLICK (EVADE)" : "IMPOSSIBLE";
-                        g_bot.reason = "Fallback: picking longest surviving path";
+                        g_bot.reason = "Picking longest surviving path";
                     }
                 }
             }
@@ -523,9 +536,9 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
                     m_fields->trajectoryDraw->drawSegment(relSim.points[i - 1], relSim.points[i], 1.3f, relColor);
                 }
 
-                ccColor4F clickColor = clickNowSim.crashed ? ccColor4F{1.f, 0.55f, 0.1f, 0.85f} : ccColor4F{0.2f, 1.f, 0.3f, 0.9f};
-                for (size_t i = 1; i < clickNowSim.points.size(); ++i) {
-                    m_fields->trajectoryDraw->drawSegment(clickNowSim.points[i - 1], clickNowSim.points[i], 1.3f, clickColor);
+                ccColor4F clickColor = clickSim.crashed ? ccColor4F{1.f, 0.55f, 0.1f, 0.85f} : ccColor4F{0.2f, 1.f, 0.3f, 0.9f};
+                for (size_t i = 1; i < clickSim.points.size(); ++i) {
+                    m_fields->trajectoryDraw->drawSegment(clickSim.points[i - 1], clickSim.points[i], 1.3f, clickColor);
                 }
             }
         }
@@ -541,3 +554,4 @@ class $modify(BotPlayLayerReset, PlayLayer) {
         }
     }
 };
+
