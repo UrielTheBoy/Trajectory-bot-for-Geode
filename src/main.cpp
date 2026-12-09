@@ -217,7 +217,6 @@ class $modify(BotKeyDispatcher, CCKeyboardDispatcher) {
         return CCKeyboardDispatcher::dispatchKeyboardMSG(key, down, repeat, timestamp);
     }
 };
-
 // ==========================================
 // 5. MULTI-TRAJECTORY SIMULATOR (ECLIPSE-MATCHED)
 // ==========================================
@@ -248,9 +247,11 @@ static SimResult simulatePlan(
 
     const float dt = 1.0f / 240.0f;
     CCPoint pos = player->getPosition();
-    CCRect baseRect = player->getObjectRect();
-    float halfW = baseRect.size.width * 0.5f;
-    float halfH = baseRect.size.height * 0.5f;
+
+    // Always use exact 15.0f half-size (scaled by player scale) so getObjectRect() quirks never shrink the player
+    float pScale = player->m_vehicleSize;
+    float halfW = 15.0f * pScale;
+    float halfH = 15.0f * pScale;
 
     if (player->m_isOnGround && pos.y - halfH < 120.0f) {
         g_knownFloorY = pos.y - halfH;
@@ -268,7 +269,6 @@ static SimResult simulatePlan(
     bool onGround = player->m_isOnGround;
     float gravDir = player->m_isUpsideDown ? -1.0f : 1.0f;
 
-    // Matched to Eclipse's exact GD 2.2 trajectory constants
     const double gravity = 2794.0 * player->m_gravityMod;
     const double jumpImpulse = 588.0;
     const double terminalVel = 810.0;
@@ -339,10 +339,6 @@ static SimResult simulatePlan(
                 float solidTop = solid.getMaxY();
                 float solidBottom = solid.getMinY();
 
-                if (solidTop <= g_knownFloorY + 1.0f) {
-                    continue;
-                }
-
                 // Land cleanly on top of pillar
                 if (gravDir > 0 && yVel <= 0.0 && prevBottom >= solidTop - 6.0f) {
                     pos.y = solidTop + halfH;
@@ -378,7 +374,6 @@ static SimResult simulatePlan(
 
     return res;
 }
-
 // ==========================================
 // 6. PLAYLAYER HOOK & DECISION ENGINE (240Hz)
 // ==========================================
@@ -424,28 +419,35 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
             for (auto* obj : CCArrayExt<GameObject*>(m_objects)) {
                 if (!obj || obj->m_isDisabled || obj->m_isGroupDisabled) continue;
                 float ox = obj->getPositionX();
+                float oy = obj->getPositionY();
                 if (ox < playerX - 40.0f || ox > scanMaxX) continue;
 
                 auto type = obj->getType();
+                CCRect r = obj->getObjectRect();
+                // Fallback to explicit 30x30 bounds if getObjectRect() is uncached
+                if (r.size.width <= 0.1f || r.size.height <= 0.1f) {
+                    float sx = 30.0f * std::abs(obj->getScaleX());
+                    float sy = 30.0f * std::abs(obj->getScaleY());
+                    r = CCRect(ox - sx * 0.5f, oy - sy * 0.5f, sx, sy);
+                }
+
                 if (type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard) {
-                    CCRect r = obj->getObjectRect();
-                    float padX = r.size.width * 0.22f;
-                    float padY = r.size.height * 0.18f;
-                    nearbyHazards.push_back(CCRect(
-                        r.origin.x + padX, r.origin.y + padY,
-                        r.size.width - padX * 2.f, r.size.height - padY * 2.f
-                    ));
+                    // Use exact object rect (no double shrinking) so spike timing never fires late
+                    nearbyHazards.push_back(r);
                 } else if (type == GameObjectType::Solid) {
-                    nearbySolids.push_back(obj->getObjectRect());
+                    // Only register solid blocks that sit above ground level
+                    if (r.getMaxY() > g_knownFloorY + 2.0f) {
+                        nearbySolids.push_back(r);
+                    }
                 }
             }
         }
 
-        g_bot.hazardsScanned = static_cast<int>(nearbyHazards.size());
+        g_bot.hazardsScanned = static_cast<int>(nearbyHazards.size() + nearbySolids.size());
 
         SimResult relSim   = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::ReleaseCoast, 130, 0, 0);
         SimResult clickSim = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::SingleClick, 130, 0, 4);
-        SimResult delaySim = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::DelayedClick, 130, 2, 4);
+        SimResult delaySim = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::DelayedClick, 130, 1, 4);
         SimResult holdSim  = simulatePlan(m_player1, nearbyHazards, nearbySolids, PlanType::HoldContinuous, 130, 0, 130);
 
         g_bot.releaseSurviveTicks = relSim.surviveTicks;
@@ -505,7 +507,7 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
                         g_bot.currentAction = "HOLD (PERSIST)";
                         g_bot.reason = "Holding to clear obstacle!";
                     } else {
-                        shouldHold = (clickSim.surviveTicks > relSim.surviveTicks + 3) && m_player1->m_isOnGround;
+                        shouldHold = (clickSim.surviveTicks > relSim.surviveTicks + 2) && m_player1->m_isOnGround;
                         g_bot.currentAction = shouldHold ? "CLICK (EVADE)" : "IMPOSSIBLE";
                         g_bot.reason = "Picking longest surviving path";
                     }
@@ -554,4 +556,3 @@ class $modify(BotPlayLayerReset, PlayLayer) {
         }
     }
 };
-
