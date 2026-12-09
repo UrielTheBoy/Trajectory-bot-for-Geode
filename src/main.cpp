@@ -382,8 +382,9 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
         int clickHoldCounter = 0;
     };
 
-    void processCommands(float dt) {
-        GJBaseGameLayer::processCommands(dt);
+    void processCommands(float dt, bool isHalfTick, bool isLastTick) {
+        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+        if (isHalfTick) return;
 
         if (!m_player1 || m_player1->m_isDead) return;
 
